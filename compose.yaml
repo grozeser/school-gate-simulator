@@ -1,0 +1,62 @@
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_DB: gate
+      POSTGRES_USER: gate
+      POSTGRES_PASSWORD: local-gate
+    volumes:
+      - postgres:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U gate -d gate"]
+      interval: 2s
+      timeout: 2s
+      retries: 30
+  traces:
+    image: jaegertracing/all-in-one:1.76.0
+    environment:
+      COLLECTOR_OTLP_ENABLED: "true"
+    ports:
+      - "127.0.0.1:16686:16686"
+  api:
+    build: ./server
+    environment:
+      SPRING_DATASOURCE_URL: jdbc:postgresql://db:5432/gate
+      SPRING_DATASOURCE_USERNAME: gate
+      SPRING_DATASOURCE_PASSWORD: local-gate
+      OTEL_SERVICE_NAME: gate-api
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://traces:4318
+      OTEL_EXPORTER_OTLP_PROTOCOL: http/protobuf
+      OTEL_METRICS_EXPORTER: none
+      OTEL_LOGS_EXPORTER: none
+    depends_on:
+      db:
+        condition: service_healthy
+      traces:
+        condition: service_started
+  relay:
+    image: node:24-alpine
+    working_dir: /demo
+    command: ["node", "relay.mjs"]
+    volumes:
+      - ./demo:/demo:ro
+  device:
+    build: ./device
+    environment:
+      GATE_API: http://relay:8081
+      GATE_DB: /state/queue.sqlite
+      OTEL_TRACES_URL: http://traces:4318/v1/traces
+    volumes:
+      - queue:/state
+    depends_on:
+      - relay
+      - traces
+  web:
+    build: ./web
+    depends_on:
+      - api
+    ports:
+      - "127.0.0.1:${GATE_WEB_PORT:-18080}:80"
+volumes:
+  queue:
+  postgres:
